@@ -61,9 +61,11 @@ fi
 # Keep the downloaded Phar outside the system temporary directory:
 # wp-cli/wp-cli-tests blacklists sys_get_temp_dir() from PHP's OPcache file
 # cache, which otherwise prevents OPcache from caching the Phar binary.
-PHAR_WORK_DIR="${BUILD_DIR}/.tmp-phar-$$"
-trap 'rm -rf "$PHAR_WORK_DIR"' EXIT
-mkdir -p "$PHAR_WORK_DIR"
+# Acquire a fresh, private directory before registering cleanup so this script
+# only ever removes a directory it created.
+mkdir -p "${BUILD_DIR}"
+PHAR_WORK_DIR="$(mktemp -d "${BUILD_DIR}/.tmp-phar-XXXXXX")"
+trap 'rm -rf "${PHAR_WORK_DIR}"' EXIT
 
 for RELEASE in $RELEASES; do
 
