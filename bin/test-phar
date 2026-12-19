@@ -58,6 +58,13 @@ if [ "$TEST_PHAR" != "all" ]; then
 	RELEASES="$TEST_PHAR"
 fi
 
+# Keep the downloaded Phar outside the system temporary directory:
+# wp-cli/wp-cli-tests blacklists sys_get_temp_dir() from PHP's OPcache file
+# cache, which otherwise prevents OPcache from caching the Phar binary.
+PHAR_WORK_DIR="${BUILD_DIR}/.tmp-phar-$$"
+trap 'rm -rf "$PHAR_WORK_DIR"' EXIT
+mkdir -p "$PHAR_WORK_DIR"
+
 for RELEASE in $RELEASES; do
 
 	echo "Testing $RELEASE Phar distribution..."
@@ -74,7 +81,7 @@ for RELEASE in $RELEASES; do
 	MD5_URL="${PHAR_URL}.md5"
 
 	# Download binary and verify MD5 checksum.
-	BIN_FOLDER="$(mktemp -d)"
+	BIN_FOLDER="$(mktemp -d "${PHAR_WORK_DIR}/XXXXXX")"
 	wget -O "${BIN_FOLDER}/wp-cli.phar.md5" "$MD5_URL"
 	TARGET_MD5=$(cat "${BIN_FOLDER}/wp-cli.phar.md5")
 	wget -O "${BIN_FOLDER}/wp-cli.phar" "$PHAR_URL"

@@ -30,10 +30,20 @@ on:
         type: number
         required: false
         default: 4
+      shard:
+        description: 'Share of the scenarios to run, as `<index>/<total>`, for example `1/2`. Empty to run all of them.'
+        type: string
+        required: false
+        default: ''
+      cache-suffix:
+        description: 'Weekly Composer cache suffix shared across jobs in a run. Defaults to the current UTC year and week.'
+        type: string
+        required: false
+        default: ''
 
 jobs:
   run-test:
-    name: WP ${{ inputs.wp }} | PHP ${{ inputs.php }} | ${{ inputs.dbtype == 'sqlite' && 'SQLite' || inputs.dbtype == 'mysql' && 'MySQL' || 'MariaDB' }}${{ inputs.use-phar && ' (Phar)' || '' }}${{ inputs.object_cache == 'sqlite' && ' (Obj Cache)' || '' }}
+    name: WP ${{ inputs.wp }} | PHP ${{ inputs.php }} | ${{ inputs.dbtype == 'sqlite' && 'SQLite' || inputs.dbtype == 'mysql' && 'MySQL' || 'MariaDB' }}${{ inputs.use-phar && ' (Phar)' || '' }}${{ inputs.object_cache == 'sqlite' && ' (Obj Cache)' || '' }}${{ inputs.shard && format( ' (Shard {0})', inputs.shard ) || '' }}
     runs-on: ubuntu-22.04
     # In this repository’s current matrix, every leg gates. The `continue-on-error`
     # condition is retained so callers can still run optional SQLite/object-cache
@@ -63,14 +73,14 @@ jobs:
         id: check_files
         run: echo "files_exists=$([ -f composer.json ] && [ -f behat.yml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-      # Downloading and starting the database server is the slowest part of the
-      # setup, and nothing needs it until the test database is prepared, so it
-      # runs in the background alongside the PHP and Composer setup below. The
-      # action only downloads its own binaries, so it cannot contend with apt.
+      # Not run in the background alongside the setup below: the action unpacks
+      # its binaries with the system `tar`, which can fail to load libpcre2 while
+      # setup-php upgrades that library with apt, and backgrounded MySQL steps
+      # have also hung indefinitely at `wait-all` after download retries.
       - name: Setup MySQL Server
         id: setup-mysql
         if: ${{ inputs.dbtype != 'sqlite' }}
-        background: true
+        timeout-minutes: 10
         uses: shogo82148/actions-setup-mysql@13a38f2af408e58a0c80168fc620a63a15357339 # v1
         with:
           mysql-version: '8.0' # Standard MySQL version for these tests
@@ -78,22 +88,13 @@ jobs:
           root-password: ${{ env.WP_CLI_TEST_DBROOTPASS }}
           user: ${{ env.WP_CLI_TEST_DBUSER}}
           password: ${{ env.WP_CLI_TEST_DBPASS}}
+          # Throwaway test databases do not need crash-safe durability or binary logs.
           my-cnf: |
             default_authentication_plugin=mysql_native_password
-
-      # Ghostscript ships with the GitHub hosted images, so the `apt-get update`
-      # this used to run unconditionally cost every job ~25s for a package that
-      # was already there. Keep the install as a fallback in case a future image
-      # drops it.
-      - name: Install Ghostscript
-        if: steps.check_files.outputs.files_exists == 'true'
-        run: |
-          if command -v gs > /dev/null 2>&1; then
-            echo "Ghostscript $(gs --version) is already installed; skipping."
-            exit 0
-          fi
-          sudo apt-get update
-          sudo apt-get install ghostscript -y
+            innodb_flush_log_at_trx_commit=0
+            sync_binlog=0
+            skip_log_bin
+            innodb_doublewrite=0
 
       - name: Set up PHP environment
         if: steps.check_files.outputs.files_exists == 'true'
@@ -110,7 +111,9 @@ jobs:
       # dependencies cannot be served out of an indefinitely stale cache.
       - name: Determine the weekly Composer cache suffix
         id: composer-cache-suffix
-        run: echo "value=$(date -u +%Y-%W)" >> "$GITHUB_OUTPUT"
+        env:
+          CACHE_SUFFIX: ${{ inputs.cache-suffix }}
+        run: echo "value=${CACHE_SUFFIX:-$(date -u +%Y-%W)}" >> "$GITHUB_OUTPUT"
 
       - name: Install Composer dependencies & cache dependencies
         if: steps.check_files.outputs.files_exists == 'true'
@@ -120,15 +123,30 @@ jobs:
         env:
           COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
 
+      # Only scenarios tagged `@require-bin-gs` need Ghostscript, for Imagick to
+      # render PDFs. The runner images don't ship it, and installing it costs
+      # every leg ~18s, so skip it for packages that have no such scenario.
+      - name: Install Ghostscript
+        if: steps.check_files.outputs.files_exists == 'true'
+        timeout-minutes: 10
+        env:
+          TEST_PACKAGE: ${{ inputs.test-package }}
+        run: |
+          if ! { [ -d "vendor/wp-cli/${TEST_PACKAGE}/features" ] && grep -rqs --include='*.feature' '@require-bin-gs' "vendor/wp-cli/${TEST_PACKAGE}/features"; }; then
+            echo "No @require-bin-gs scenarios in wp-cli/${TEST_PACKAGE}; skipping."
+            exit 0
+          fi
+          if command -v gs > /dev/null 2>&1; then
+            echo "Ghostscript $(gs --version) is already installed; skipping."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install ghostscript -y
+
       - name: Change ImageMagick policy to allow pdf->png conversion.
         if: steps.check_files.outputs.files_exists == 'true'
         run: |
           sudo sed -i 's/^.*policy.*coder.*none.*PDF.*//' /etc/ImageMagick-6/policy.xml
-
-      # Waits for the database server started in the background above. `wait-all`
-      # rather than `wait: setup-mysql`, as the step is skipped for SQLite legs.
-      - name: Wait for the MySQL server
-        wait-all:
 
       - name: Prepare test database
         if: steps.check_files.outputs.files_exists == 'true' && inputs.dbtype != 'sqlite'
@@ -157,4 +175,6 @@ jobs:
           # each with a test database of its own, as prepared by `composer prepare-tests`.
           # Not in Docker containers, as these would not see the Phar under test.
           WP_CLI_TEST_PARALLEL: ${{ inputs.parallel }}
+          # Optional `<index>/<total>` shard for splitting heavy packages across runners.
+          WP_CLI_TEST_SHARD: ${{ inputs.shard }}
         run: composer test
