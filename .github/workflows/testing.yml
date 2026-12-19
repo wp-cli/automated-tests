@@ -10,7 +10,7 @@ on:
   schedule:
     - cron:  '0 0 * * *' # Run every day at midnight.
 
-# Each run fans out to 155 jobs, so overlapping runs are expensive.
+# Each run fans out to 168 jobs, so overlapping runs are expensive.
 # Keying on the ref lets a new push supersede the run it replaces, for pull
 # requests and branches alike. Keying on the event as well keeps a push to the
 # default branch and the nightly schedule from cancelling each other, since both
@@ -21,14 +21,76 @@ concurrency:
 
 jobs:
 
+  # Compute the weekly Composer cache suffix once for the entire run so both
+  # `prepare-cache` legs and all downstream test jobs share the exact same key
+  # even if the run straddles a UTC week boundary.
+  cache-key:
+    name: Determine Composer cache suffix
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    # Cache warming is an optimization; don't skip the test matrix on a transient failure.
+    continue-on-error: true
+    outputs:
+      cache-suffix: ${{ steps.composer-cache-suffix.outputs.value }}
+
+    steps:
+      - name: Determine the weekly Composer cache suffix
+        id: composer-cache-suffix
+        run: echo "value=$(date -u +%Y-%W)" >> "$GITHUB_OUTPUT"
+
+  # Warm the weekly Composer cache once per PHP version before fanning out the
+  # full test matrix, avoiding 150+ simultaneous cold downloads and cache-save
+  # reservation collisions when the weekly suffix rotates or PHP updates.
+  prepare-cache:
+    name: Prepare Composer cache (PHP ${{ matrix.php }})
+    needs: cache-key
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    # Cache warming is an optimization; don't skip the test matrix on a transient failure.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.6']
+
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          show-progress: ${{ runner.debug == '1' && 'true' || 'false' }}
+
+      - name: Set up PHP environment
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '${{ matrix.php }}'
+          extensions: gd, imagick, mysql, zip, pdo_sqlite
+          coverage: none
+          tools: composer
+
+      - name: Determine the weekly Composer cache suffix
+        id: composer-cache-suffix
+        env:
+          CACHE_SUFFIX: ${{ needs.cache-key.outputs.cache-suffix }}
+        run: echo "value=${CACHE_SUFFIX:-$(date -u +%Y-%W)}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Composer dependencies & cache dependencies
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # v4
+        with:
+          custom-cache-suffix: ${{ steps.composer-cache-suffix.outputs.value }}
+        env:
+          COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
+
   functional:
     name: ${{ matrix.test-package }}
+    needs: [cache-key, prepare-cache]
     strategy:
       fail-fast: false
       matrix:
         php: ['7.4', '8.6']
         wp: ['latest', 'trunk']
         use-phar: [false, true]
+        # `entity-command` and `extension-command` run sharded in `functional-sharded` below.
         test-package:
           - wp-cli-bundle
           - wp-cli
@@ -42,10 +104,8 @@ jobs:
           - cron-command
           - db-command
           - embed-command
-          - entity-command
           - eval-command
           - export-command
-          - extension-command
           - i18n-command
           - import-command
           - language-command
@@ -77,4 +137,36 @@ jobs:
       php: ${{ matrix.php }}
       wp: ${{ matrix.wp }}
       use-phar: ${{ matrix.use-phar }}
+      cache-suffix: ${{ needs.cache-key.outputs.cache-suffix }}
 
+  # The two slowest packages (`entity-command` and `extension-command`) dominate
+  # workflow wall time, so split each across two cost-balanced shards via
+  # WP_CLI_TEST_SHARD.
+  functional-sharded:
+    name: ${{ matrix.test-package }}
+    needs: [cache-key, prepare-cache]
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.6']
+        wp: ['latest', 'trunk']
+        use-phar: [false, true]
+        test-package:
+          - entity-command
+          - extension-command
+        shard: ['1/2', '2/2']
+        exclude:
+          # Same PHP 7.4 coverage policy as `functional` above.
+          - php: '7.4'
+            wp: trunk
+          - php: '7.4'
+            use-phar: false
+
+    uses: ./.github/workflows/reusable-testing.yml
+    with:
+      test-package: ${{ matrix.test-package }}
+      php: ${{ matrix.php }}
+      wp: ${{ matrix.wp }}
+      use-phar: ${{ matrix.use-phar }}
+      shard: ${{ matrix.shard }}
+      cache-suffix: ${{ needs.cache-key.outputs.cache-suffix }}
