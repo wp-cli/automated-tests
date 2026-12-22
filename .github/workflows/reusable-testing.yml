@@ -83,14 +83,14 @@ jobs:
         timeout-minutes: 10
         uses: shogo82148/actions-setup-mysql@13a38f2af408e58a0c80168fc620a63a15357339 # v1
         with:
-          mysql-version: '8.0' # Standard MySQL version for these tests
+          mysql-version: '8.4' # Standard MySQL LTS version for these tests
           auto-start: true
           root-password: ${{ env.WP_CLI_TEST_DBROOTPASS }}
           user: ${{ env.WP_CLI_TEST_DBUSER}}
           password: ${{ env.WP_CLI_TEST_DBPASS}}
           # Throwaway test databases do not need crash-safe durability or binary logs.
+          # MySQL 8.4 defaults to caching_sha2_password, which PHP 7.4+ supports natively.
           my-cnf: |
-            default_authentication_plugin=mysql_native_password
             innodb_flush_log_at_trx_commit=0
             sync_binlog=0
             skip_log_bin
