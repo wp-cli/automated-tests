@@ -33,7 +33,7 @@ The following options can be set:
 
 ### JUnit reports
 
-`$WP_CLI_TEST_JUNIT_DIR` writes JUnit reports to the given directory, in addition to the progress output that is always printed. This is useful to compare the results of two runs, as the reports name every scenario along with the file and line it is defined on, which the progress output does not.
+`$WP_CLI_TEST_JUNIT_DIR` writes JUnit reports to the given directory, in addition to the output printed on stdout. This is useful to compare the results of two runs, as the reports name every scenario along with the file and line it is defined on, which the progress output does not.
 
 ```bash
 WP_CLI_TEST_JUNIT_DIR=build/junit TEST_PACKAGE=wp-cli/entity-command composer test
@@ -56,6 +56,14 @@ The rerun report holds a result for every scenario it ran, which is what tells a
 Parallel workers would each overwrite the report of the package with their own share of its scenarios, so `$WP_CLI_TEST_PARALLEL` is ignored while JUnit reports are written and the scenarios run one after the other.
 
 Reports left behind by an earlier run are removed before the tests start, so that the directory only ever describes the run that wrote it. A package that passes produces no rerun report at all, which would otherwise leave a stale one in place.
+
+### Output format
+
+`$WP_CLI_TEST_FORMAT` prints the results with another Behat formatter than the default `progress`, also while JUnit reports are written. With `pretty`, every step is printed on its own line as soon as it has finished. This helps to find a scenario that hangs: the progress format only prints a line every 70 steps, so a run that is stopped while waiting on a command does not show where it got to.
+
+```bash
+WP_CLI_TEST_FORMAT=pretty TEST_PACKAGE=wp-cli/core-command composer test
+```
 
 ### Automated Builds
 
