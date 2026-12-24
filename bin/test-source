@@ -11,7 +11,7 @@
 # - <package name>: Only the package named <package name> is tested.
 #
 # $WP_CLI_TEST_JUNIT_DIR optionally writes JUnit reports to the given directory,
-# in addition to the progress output. Behat names each report after the suite it
+# in addition to the output printed on stdout. Behat names each report after the suite it
 # belongs to, so one package results in one report.
 #
 # Reports of the rerun of the failed scenarios are written to a "rerun"
@@ -19,6 +19,11 @@
 # would otherwise overwrite the full report of the package. The rerun report
 # holds a result for every scenario it ran: one reported as passed there was
 # flaky, one reported as failed is failing consistently.
+#
+# $WP_CLI_TEST_FORMAT optionally prints the results with another Behat formatter
+# than "progress". With "pretty", every step is printed on its own line as soon as
+# it has finished, so the output of a run that hangs ends with the step before the
+# one that does not return. The progress format only prints a line every 70 steps.
 
 set -e
 
@@ -58,8 +63,16 @@ if [ "$TEST_PACKAGE" != "all" -a "$TEST_PACKAGE" != "commands" ]; then
 	REPOS="$TEST_PACKAGE"
 fi
 
-JUNIT_ARGS=()
-JUNIT_RERUN_ARGS=()
+FORMAT="${WP_CLI_TEST_FORMAT:-progress}"
+
+# Passing any format replaces the default progress format of run-behat-tests.
+BEHAT_ARGS=()
+BEHAT_RERUN_ARGS=()
+
+if [ -n "$WP_CLI_TEST_FORMAT" ]; then
+	BEHAT_ARGS=(--format "$FORMAT")
+	BEHAT_RERUN_ARGS=(--format "$FORMAT")
+fi
 
 if [ -n "$WP_CLI_TEST_JUNIT_DIR" ]; then
 	# A package that passes does not produce a rerun report at all, so a report
@@ -68,11 +81,10 @@ if [ -n "$WP_CLI_TEST_JUNIT_DIR" ]; then
 
 	mkdir -p "${WP_CLI_TEST_JUNIT_DIR}/rerun"
 
-	# Passing any format replaces the default progress format of run-behat-tests, so
-	# it is passed here as well. The first --out keeps the progress output on stdout,
-	# the second one is the directory the JUnit reports are written to.
-	JUNIT_ARGS=(--format progress --format junit --out std --out "${WP_CLI_TEST_JUNIT_DIR}")
-	JUNIT_RERUN_ARGS=(--format progress --format junit --out std --out "${WP_CLI_TEST_JUNIT_DIR}/rerun")
+	# The first --out keeps the output of the first format on stdout, the second one
+	# is the directory the JUnit reports are written to.
+	BEHAT_ARGS=(--format "$FORMAT" --format junit --out std --out "${WP_CLI_TEST_JUNIT_DIR}")
+	BEHAT_RERUN_ARGS=(--format "$FORMAT" --format junit --out std --out "${WP_CLI_TEST_JUNIT_DIR}/rerun")
 
 	# Parallel workers would each write the report of the same suite to the same
 	# file, leaving only the scenarios of the worker that finished last.
@@ -93,9 +105,9 @@ for REPO in $REPOS; do
 	export BEHAT_FEATURES_FOLDER="vendor/${REPO}/features"
 
 	set +e
-	"${BUILD_DIR}/vendor/bin/run-behat-tests" --suite "$REPO" "${JUNIT_ARGS[@]}"
+	"${BUILD_DIR}/vendor/bin/run-behat-tests" --suite "$REPO" "${BEHAT_ARGS[@]}"
 	if [ $? -ne 0 ]; then
-		"${BUILD_DIR}/vendor/bin/run-behat-tests" --suite "$REPO" --rerun "${JUNIT_RERUN_ARGS[@]}"
+		"${BUILD_DIR}/vendor/bin/run-behat-tests" --suite "$REPO" --rerun "${BEHAT_RERUN_ARGS[@]}"
 		if [ $? -ne 0 ]; then
 			FAILED_PACKAGES="$FAILED_PACKAGES ${RELEASE}:${REPO}"
 		fi
