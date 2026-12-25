@@ -116,12 +116,37 @@ jobs:
         run: echo "value=${CACHE_SUFFIX:-$(date -u +%Y-%W)}" >> "$GITHUB_OUTPUT"
 
       - name: Install Composer dependencies & cache dependencies
+        id: composer-install
         if: steps.check_files.outputs.files_exists == 'true'
+        continue-on-error: true
         uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # v4
         with:
           custom-cache-suffix: ${{ steps.composer-cache-suffix.outputs.value }}
         env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ secrets.GITHUB_TOKEN }}"}}'
+          COMPOSER_MAX_PARALLEL_HTTP: 4
           COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
+
+      # The jobs of a run all download the same archives at the same time, which
+      # codeload.github.com can turn away with HTTP 429. Retry with jittered backoff,
+      # so that they do not collide again, reusing the archives already in Composer's
+      # cache. Same approach as in wp-cli/.github's reusable workflows.
+      - name: Retry Composer install on transient failure
+        if: ${{ steps.composer-install.outcome == 'failure' }}
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ secrets.GITHUB_TOKEN }}"}}'
+          COMPOSER_MAX_PARALLEL_HTTP: 2
+          COMPOSER_ROOT_VERSION: dev-${{ github.event.repository.default_branch }}
+        run: |
+          for attempt in 1 2 3; do
+            delay=$(( attempt * 15 + RANDOM % 15 ))
+            echo "Composer install failed; retrying in ${delay}s (attempt ${attempt}/3)..."
+            sleep "$delay"
+            if composer install --no-interaction --no-progress --ansi; then
+              exit 0
+            fi
+          done
+          exit 1
 
       # Only scenarios tagged `@require-bin-gs` need Ghostscript, for Imagick to
       # render PDFs. The runner images don't ship it, and installing it costs

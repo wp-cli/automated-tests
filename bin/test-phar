@@ -85,9 +85,12 @@ for RELEASE in $RELEASES; do
 
 	# Download binary and verify MD5 checksum.
 	BIN_FOLDER="$(mktemp -d "${PHAR_WORK_DIR}/XXXXXX")"
-	wget -O "${BIN_FOLDER}/wp-cli.phar.md5" "$MD5_URL"
+	# All jobs of a workflow run download these at the same time, which GitHub can turn away with
+	# HTTP 429 or 503. By default, wget does not retry those.
+	WGET_RETRY=( --tries=6 --waitretry=15 --retry-on-http-error=429,500,502,503,504 )
+	wget "${WGET_RETRY[@]}" -O "${BIN_FOLDER}/wp-cli.phar.md5" "$MD5_URL"
 	TARGET_MD5=$(cat "${BIN_FOLDER}/wp-cli.phar.md5")
-	wget -O "${BIN_FOLDER}/wp-cli.phar" "$PHAR_URL"
+	wget "${WGET_RETRY[@]}" -O "${BIN_FOLDER}/wp-cli.phar" "$PHAR_URL"
 	if hash md5sum 2>/dev/null; then
 		DOWNLOAD_MD5=$(md5sum "${BIN_FOLDER}/wp-cli.phar" | cut -d ' ' -f 1)
 	else
